@@ -38,6 +38,7 @@ cp -R src-tauri/target/release/bundle/macos/Cockpit.app ~/Applications/
 ## Good to know
 
 - Claude runs in the home folder and asks "Trust this folder?" each time. Choose **Yes** in the terminal; "No" closes the session, and Start opens it again.
+- macOS asks once whether Cockpit may read Documents, Desktop or Downloads, the first time Claude looks there. Until you answer, that Claude session stays blank or frozen. A rebuilt app asks again.
 - Closing the window leaves Claude running. To reach a session from any terminal: `tmux -L cockpit attach -t '=owork-<number>'`.
 - After a restart of the Mac, **Resume** continues the last conversation of a ticket.
 - To select text, drag: it is copied when you release. Hold Option to select across tmux.

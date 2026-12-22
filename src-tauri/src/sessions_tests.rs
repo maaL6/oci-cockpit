@@ -7,13 +7,28 @@ pub const NEW: &str = "tmux -L cockpit -f /c/tmux.conf new-session";
 const KILL: &str = "tmux -L cockpit -f /c/tmux.conf kill-session";
 
 pub fn launch(env: &[(String, String)]) -> Launch<'_> {
-    Launch { claude: Path::new("/bin/claude"), home: Path::new("/home/me"), env, conf: Path::new("/c/tmux.conf") }
+    Launch {
+        claude: Path::new("/bin/claude"),
+        dir: Path::new("/home/me"),
+        home: Path::new("/home/me"),
+        env,
+        conf: Path::new("/c/tmux.conf"),
+    }
 }
 
 fn store() -> (tempfile::TempDir, SessionStore) {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::open(dir.path());
     (dir, store)
+}
+
+/// A home folder where Claude has a conversation with this id.
+fn home_with(id: &str) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join(".claude/projects/-home-me");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{id}.jsonl")), "{}").unwrap();
+    home
 }
 
 fn ticket(mine: bool, status: &str) -> Ticket {
@@ -35,7 +50,10 @@ fn live_reads_dead_and_alive_and_ignores_other_names() {
 
 #[test]
 fn no_tmux_server_means_no_session() {
-    for message in ["no server running on /private/tmp/tmux-501/cockpit", "error connecting to /private/tmp/tmux-501/cockpit (No such file or directory)"] {
+    for message in [
+        "no server running on /private/tmp/tmux-501/cockpit",
+        "error connecting to /private/tmp/tmux-501/cockpit (No such file or directory)",
+    ] {
         assert!(live(&FakeRunner::new().on(LIST, 1, message), Path::new("/c/tmux.conf")).unwrap().is_empty());
     }
 }
@@ -73,9 +91,11 @@ fn failed_launch_keeps_the_previous_session_id() {
 fn open_known_session_resumes() {
     let (_d, s) = store();
     s.set(6202, "abc").unwrap();
+    let home = home_with("abc");
+    let l = Launch { home: home.path(), ..launch(&[]) };
     let r = FakeRunner::new().on(LIST, 0, "").on(NEW, 0, "");
-    assert_eq!(state(&r, &s, Path::new("/c/tmux.conf"), 6202).unwrap(), SessionState::Resumable);
-    open(&r, &s, &launch(&[]), 6202, "the prompt", false).unwrap();
+    assert_eq!(state(&r, &s, l.conf, l.home, 6202).unwrap(), SessionState::Resumable);
+    open(&r, &s, &l, 6202, "the prompt", false).unwrap();
     assert!(r.called("--resume abc"));
     assert!(!r.called("the prompt"));
 }
@@ -85,8 +105,9 @@ fn dead_session_is_replaced_by_resume_or_fresh() {
     for (fresh, expected) in [(false, "--resume abc"), (true, "--session-id")] {
         let (_d, s) = store();
         s.set(6202, "abc").unwrap();
+        let home = home_with("abc");
         let r = FakeRunner::new().on(LIST, 0, "owork-6202 1\n").on(KILL, 0, "").on(NEW, 0, "");
-        open(&r, &s, &launch(&[]), 6202, "p", fresh).unwrap();
+        open(&r, &s, &Launch { home: home.path(), ..launch(&[]) }, 6202, "p", fresh).unwrap();
         assert!(r.called("kill-session -t =owork-6202"));
         assert!(r.called(expected));
     }
@@ -108,9 +129,23 @@ fn never_skips_permissions() {
 
 #[test]
 fn prompt_selection() {
-    let cfg = Config { prompt_dev: "dev {number}".into(), prompt_ko: "ko {number}".into(), prompt_review: "review {number}".into() };
+    let cfg =
+        Config { prompt_dev: "dev {number}".into(), prompt_ko: "ko {number}".into(), prompt_review: "review {number}".into() };
     assert_eq!(prompt_for(&cfg, &ticket(true, "🥊 To check KO")), "ko 6202");
     assert_eq!(prompt_for(&cfg, &ticket(true, "🏃 In progress")), "dev 6202");
     assert_eq!(prompt_for(&cfg, &ticket(true, "👤👤 Pair review")), "review 6202");
     assert_eq!(prompt_for(&cfg, &ticket(false, "🥊 To check KO")), "review 6202");
+}
+
+/// Claude was closed before the first message (for example at "Trust this folder?"): nothing to resume.
+#[test]
+fn session_without_conversation_starts_again_with_the_prompt() {
+    let (_d, s) = store();
+    s.set(6202, "abc").unwrap();
+    let home = home_with("another");
+    let l = Launch { home: home.path(), ..launch(&[]) };
+    let r = FakeRunner::new().on(LIST, 0, "").on(NEW, 0, "");
+    assert_eq!(state(&r, &s, l.conf, l.home, 6202).unwrap(), SessionState::None);
+    open(&r, &s, &l, 6202, "the prompt", false).unwrap();
+    assert!(r.called("the prompt") && !r.called("--resume"));
 }

@@ -3,10 +3,10 @@
 //! `start` can be called again from the top at any time. When it needs a decision it changes nothing and
 //! returns the question; the UI calls it again with the answer.
 use crate::config::{Config, SessionStore};
+use crate::env;
 use crate::runner::{CmdError, Runner};
 use crate::sessions::{self, Launch};
 use crate::tickets::{self, StatusChange, Ticket, IN_PROGRESS, TODO, TO_CHECK_KO};
-use crate::env;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -22,10 +22,16 @@ pub struct StartRequest {
 pub enum StartOutcome {
     Ready,
     /// The branch must change but there is uncommitted work.
-    Dirty { files: Vec<String> },
+    Dirty {
+        files: Vec<String>,
+    },
     /// The branch must change while Claude works on other tickets in the same folder.
-    OtherSessions { numbers: Vec<u32> },
-    ChooseBranch { branches: Vec<String> },
+    OtherSessions {
+        numbers: Vec<u32>,
+    },
+    ChooseBranch {
+        branches: Vec<String>,
+    },
     /// Someone else's ticket, without a branch.
     NoBranch,
 }
@@ -72,9 +78,16 @@ fn moves_to_in_progress(ticket: &Ticket) -> bool {
 
 pub fn start_label(ticket: &Ticket, has_branch: bool) -> String {
     let creates = ticket.mine && !has_branch;
-    let effects: Vec<&str> =
-        [(creates, "create branch"), (moves_to_in_progress(ticket), "→ In progress")].iter().filter(|(on, _)| *on).map(|(_, s)| *s).collect();
-    if effects.is_empty() { "Start".into() } else { format!("Start ({})", effects.join(", ")) }
+    let effects: Vec<&str> = [(creates, "create branch"), (moves_to_in_progress(ticket), "→ In progress")]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, s)| *s)
+        .collect();
+    if effects.is_empty() {
+        "Start".into()
+    } else {
+        format!("Start ({})", effects.join(", "))
+    }
 }
 
 /// Every branch that may belong to the ticket: by name, or linked on GitHub.

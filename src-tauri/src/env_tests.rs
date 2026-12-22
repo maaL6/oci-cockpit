@@ -30,7 +30,11 @@ fn status_when_docker_down() {
 
 #[test]
 fn dirty_lists_untracked_too() {
-    let r = FakeRunner::new().on(&git("branch --show-current"), 0, "6202-b\n").on(&git("--no-optional-locks status"), 0, " M server/a.js\n?? notes.txt\n");
+    let r = FakeRunner::new().on(&git("branch --show-current"), 0, "6202-b\n").on(
+        &git("--no-optional-locks status"),
+        0,
+        " M server/a.js\n?? notes.txt\n",
+    );
     let g = git_state(&r).unwrap();
     assert_eq!((g.branch.as_str(), g.dirty), ("6202-b", vec![" M server/a.js".to_string(), "?? notes.txt".into()]));
 }
@@ -80,7 +84,11 @@ fn pull_uses_gh_credentials() {
 
 #[test]
 fn app_process_detected_while_not_answering() {
-    let r = up().on(PGREP, 0, "2322\n").on("curl", 7, "000").on(&git("branch"), 0, "dev").on(&git("--no-optional-locks status"), 0, "");
+    let r = up().on(PGREP, 0, "2322\n").on("curl", 7, "000").on(&git("branch"), 0, "dev").on(
+        &git("--no-optional-locks status"),
+        0,
+        "",
+    );
     assert!(app_process_running(&r).unwrap());
     assert!(!status(&r).app);
 }

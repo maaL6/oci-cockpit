@@ -52,7 +52,11 @@ impl World {
             .on(LIST, 0, self.sessions)
             .on(&git("switch"), 0, "")
             .on(&git("rev-parse"), 0, "abc")
-            .on(&git(&format!("{creds} pull")), self.pull, if self.pull == 0 { "" } else { "fatal: Not possible to fast-forward, aborting." })
+            .on(
+                &git(&format!("{creds} pull")),
+                self.pull,
+                if self.pull == 0 { "" } else { "fatal: Not possible to fast-forward, aborting." },
+            )
             .on(PGREP, self.app, "")
             .on(NEW, 0, "")
     }
@@ -63,7 +67,8 @@ type Events = Vec<(Step, StepState, String)>;
 fn go(r: &FakeRunner, req: StartRequest) -> (Result<StartOutcome, CmdError>, Events) {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::open(dir.path());
-    let cfg = Config { prompt_dev: "DEV {number}".into(), prompt_ko: "KO {number}".into(), prompt_review: "REVIEW {number}".into() };
+    let cfg =
+        Config { prompt_dev: "DEV {number}".into(), prompt_ko: "KO {number}".into(), prompt_review: "REVIEW {number}".into() };
     let mut events = vec![];
     let out = start(r, &store, &cfg, &launch(&[]), &req, &mut |e| {
         if e.state != StepState::Running {
@@ -88,7 +93,10 @@ fn happy_path_existing_branch() {
     let r = World::default().runner().on("docker restart", 0, "");
     let (out, events) = go(&r, plain());
     assert_eq!(out.unwrap(), StartOutcome::Ready);
-    assert_eq!(events.iter().map(|e| e.0).collect::<Vec<_>>(), [Step::Container, Step::Branch, Step::App, Step::Status, Step::Claude]);
+    assert_eq!(
+        events.iter().map(|e| e.0).collect::<Vec<_>>(),
+        [Step::Container, Step::Branch, Step::App, Step::Status, Step::Claude]
+    );
     assert!(r.called("git switch 6202-b") && r.called("pull --ff-only origin 6202-b") && r.called("DEV 6202"));
 }
 
@@ -152,7 +160,11 @@ fn never_creates_branch_for_others() {
 
 #[test]
 fn several_branches_asks() {
-    let world = World { refs: "refs/heads/6202-a\nrefs/remotes/origin/6202-b\n", linked: "feature-x\turl\n6202-a\turl\n", ..World::default() };
+    let world = World {
+        refs: "refs/heads/6202-a\nrefs/remotes/origin/6202-b\n",
+        linked: "feature-x\turl\n6202-a\turl\n",
+        ..World::default()
+    };
     let r = world.runner();
     let branches = vec!["6202-a".to_string(), "6202-b".into(), "feature-x".into()];
     assert_eq!(go(&r, plain()).0.unwrap(), StartOutcome::ChooseBranch { branches });
@@ -195,9 +207,11 @@ fn other_statuses_and_other_people_are_untouched() {
 
 #[test]
 fn status_conflict_continues() {
-    let r = World { status: "▶ Todo", current: "6202-b", ..World::default() }
-        .runner()
-        .on(TICKET, 0, &one(&issue(6202, Some("🔍 To check"), "me", None)));
+    let r = World { status: "▶ Todo", current: "6202-b", ..World::default() }.runner().on(
+        TICKET,
+        0,
+        &one(&issue(6202, Some("🔍 To check"), "me", None)),
+    );
     let (out, events) = go(&r, plain());
     assert_eq!(out.unwrap(), StartOutcome::Ready);
     assert!(events.contains(&(Step::Status, StepState::Skipped, "Someone moved it to 🔍 To check".into())));
@@ -231,7 +245,10 @@ fn failed_step_reports_and_stops() {
     let r = World { pull: 1, ..World::default() }.runner();
     let (out, events) = go(&r, plain());
     assert!(out.is_err());
-    assert_eq!(events.last().unwrap(), &(Step::Branch, StepState::Failed, "fatal: Not possible to fast-forward, aborting.".into()));
+    assert_eq!(
+        events.last().unwrap(),
+        &(Step::Branch, StepState::Failed, "fatal: Not possible to fast-forward, aborting.".into())
+    );
     assert!(!r.called("new-session"));
 }
 

@@ -60,7 +60,8 @@ fn graphql(r: &dyn Runner, query: &str, strings: &[(&str, &str)], numbers: &[(&s
         args.extend(["-F".into(), format!("{name}={value}")]);
     }
     let text = run_ok(r, Tool::Gh, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let json: Value = serde_json::from_str(&text).map_err(|e| CmdError::new("gh api graphql", format!("unreadable answer: {e}")))?;
+    let json: Value =
+        serde_json::from_str(&text).map_err(|e| CmdError::new("gh api graphql", format!("unreadable answer: {e}")))?;
     Ok(json["data"].clone())
 }
 
@@ -102,8 +103,13 @@ pub fn get(r: &dyn Runner, number: u32) -> Result<Ticket, CmdError> {
         "query Ticket($owner: String!, $repo: String!, $number: Int!) {{ viewer {{ login }} repository(owner: $owner, name: $repo) {{ issue(number: $number) {{ {ISSUE_FIELDS} }} }} }}"
     );
     let repo = REPO.rsplit('/').next().unwrap_or_default();
-    let data = graphql(r, &query, &[("owner", OWNER), ("repo", repo)], &[("number", number.into())])
-        .map_err(|e| if e.message.contains("Could not resolve to an Issue") { not_found() } else { e })?;
+    let data = graphql(r, &query, &[("owner", OWNER), ("repo", repo)], &[("number", number.into())]).map_err(|e| {
+        if e.message.contains("Could not resolve to an Issue") {
+            not_found()
+        } else {
+            e
+        }
+    })?;
     parse(&data["repository"]["issue"], data["viewer"]["login"].as_str().unwrap_or_default()).ok_or_else(not_found)
 }
 
@@ -129,7 +135,8 @@ struct Board {
 }
 
 fn board(r: &dyn Runner) -> Result<Board, CmdError> {
-    let query = "query Statuses($owner: String!, $project: Int!) { organization(login: $owner) { projectV2(number: $project) { id \
+    let query =
+        "query Statuses($owner: String!, $project: Int!) { organization(login: $owner) { projectV2(number: $project) { id \
         field(name: \"Status\") { ... on ProjectV2SingleSelectField { id options { id name } } } } } }";
     let data = graphql(r, query, &[("owner", OWNER)], &[("project", PROJECT)])?;
     let project = &data["organization"]["projectV2"];

@@ -52,7 +52,7 @@ impl Cockpit {
 
     fn launch(&self) -> Result<Launch<'_>, CmdError> {
         let claude = self.runner.program(Tool::Claude).ok_or_else(|| CmdError::new("claude", "not installed"))?;
-        Ok(Launch { claude, home: &self.home, env: self.runner.env(), conf: &self.tmux_conf })
+        Ok(Launch { claude, dir: &self.home, home: &self.home, env: self.runner.env(), conf: &self.tmux_conf })
     }
 }
 
@@ -98,7 +98,7 @@ pub fn ticket_detail(app: State<Cockpit>, number: u32) -> Answer<Detail> {
     branches.sort();
     branches.dedup();
     let label = start::start_label(&ticket, !branches.is_empty());
-    let session = sessions::state(&app.runner, &app.store, &app.tmux_conf, number)?;
+    let session = sessions::state(&app.runner, &app.store, &app.tmux_conf, &app.home, number)?;
     Ok(Detail { ticket, branches, label, session })
 }
 
@@ -129,10 +129,9 @@ pub fn change_status(app: State<Cockpit>, number: u32, expected: Option<String>,
 /// Resumes the known conversation, or starts a new one (`fresh`), without touching the branch.
 #[tauri::command(async)]
 pub fn open_session(app: State<Cockpit>, number: u32, fresh: bool) -> Answer<()> {
-    let prompt = if fresh { sessions::prompt_for(&app.config, &tickets::get(&app.runner, number)?) } else { String::new() };
-    if !fresh && app.store.get(number).is_none() {
-        return Err(CmdError::new("session", format!("No conversation to resume for #{number}")));
-    }
+    // Without a conversation to resume, the session starts with the prompt.
+    let known = !fresh && sessions::conversation(&app.store, &app.home, number).is_some();
+    let prompt = if known { String::new() } else { sessions::prompt_for(&app.config, &tickets::get(&app.runner, number)?) };
     sessions::open(&app.runner, &app.store, &app.launch()?, number, &prompt, fresh)
 }
 
@@ -180,11 +179,8 @@ pub fn term_close(app: State<Cockpit>, id: u32) {
 /// Text selected in the terminal: tmux hands it over, the page cannot always reach the clipboard itself.
 #[tauri::command(async)]
 pub fn copy_text(text: String) -> Result<(), String> {
-    let mut child = Command::new("/usr/bin/pbcopy")
-        .env("LANG", "en_US.UTF-8")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child =
+        Command::new("/usr/bin/pbcopy").env("LANG", "en_US.UTF-8").stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     child.stdin.take().expect("piped").write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     child.wait().map(drop).map_err(|e| e.to_string())
 }

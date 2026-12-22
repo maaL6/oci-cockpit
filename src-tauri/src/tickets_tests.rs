@@ -47,7 +47,8 @@ fn ticket_outside_project_has_no_status() {
 
 #[test]
 fn mine_is_based_on_viewer_login() {
-    let r = FakeRunner::new().on(TICKET, 0, &one(&issue(1, None, "me", None))).on(TICKET, 0, &one(&issue(2, None, "other", None)));
+    let r =
+        FakeRunner::new().on(TICKET, 0, &one(&issue(1, None, "me", None))).on(TICKET, 0, &one(&issue(2, None, "other", None)));
     assert!(get(&r, 1).unwrap().mine);
     assert!(!get(&r, 2).unwrap().mine);
 }
@@ -99,7 +100,8 @@ fn set_status_writes_then_verifies() {
 
 #[test]
 fn set_status_reports_a_write_that_did_not_stick() {
-    let r = FakeRunner::new().on(TICKET, 0, &one(&issue(9, Some("▶ Todo"), "me", None))).on(OPTIONS, 0, STATUSES).on(SET, 0, "{}");
+    let r =
+        FakeRunner::new().on(TICKET, 0, &one(&issue(9, Some("▶ Todo"), "me", None))).on(OPTIONS, 0, STATUSES).on(SET, 0, "{}");
     assert!(set_status(&r, 9, Some("▶ Todo"), "🏃 In progress").is_err());
 }
 

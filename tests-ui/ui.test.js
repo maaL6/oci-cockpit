@@ -30,6 +30,10 @@ const ENV = { docker: true, container: true, app: true, git: { branch: "6202-sam
 async function open(answers = {}, viewport = { width: 1440, height: 900 }) {
   const page = await browser.newPage({ viewport, colorScheme: answers.scheme ?? "light" });
   if (answers.clock) await page.clock.install();
+  if (answers.hidden) await page.addInitScript(() => {
+    window.pageHidden = true;
+    Object.defineProperty(document, "hidden", { get: () => window.pageHidden });
+  });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript((answers) => {
@@ -268,6 +272,15 @@ test("open_menu_survives_a_background_refresh", async () => {
 test("sessions_outside_the_groups_stay_reachable", async () => {
   const page = await open({ live_sessions: [[[6202, false], [5555, false]]] });
   await page.locator('[data-ticket="5555"]').waitFor({ timeout: 3000 });
+  await page.done();
+});
+
+test("opened_behind_other_windows_loads_then_refreshes_when_shown", async () => {
+  const page = await open({ hidden: true });
+  await page.locator('[data-ticket="6301"]').waitFor({ timeout: 3000 });
+  const before = (await page.calls("env_status")).length;
+  await page.evaluate(() => { window.pageHidden = false; document.dispatchEvent(new Event("visibilitychange")); });
+  await page.waitForFunction((n) => window.calls.filter((c) => c.cmd === "env_status").length > n, before, { timeout: 3000 });
   await page.done();
 });
 

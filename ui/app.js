@@ -291,12 +291,13 @@ function dialog(title, body, choices = []) {
 const showFiles = (git) => dialog(git.branch || "No branch", [git.dirty.length ? el("pre", {}, git.dirty.join("\n")) : el("p", {}, "No uncommitted change.")]);
 
 // ---- boot ----
-/** Repeats `work` after each run ends, only while the window is visible. */
+/** Repeats `work` after each run ends. The first run always happens; later ones only while the window is visible. */
 function every(delay, work) {
   let timer;
+  let first = true;
   const loop = async () => {
     clearTimeout(timer);
-    if (!document.hidden) await work();
+    if (first || !document.hidden) { first = false; await work(); }
     timer = setTimeout(loop, delay);
   };
   loop();
@@ -317,7 +318,13 @@ invoke("boot").then(({ missing, configError }) => {
   $("boot-error").replaceChildren(...problems.filter(Boolean).map((p) => errorBox(p)));
 });
 loadStatuses();
-every(ENV_EVERY, () => Promise.all([refreshEnv(), refreshSessions()]));
+const environment = every(ENV_EVERY, () => Promise.all([refreshEnv(), refreshSessions()]));
 const tickets = every(TICKETS_EVERY, refreshTickets);
 let last = Date.now();
-window.addEventListener("focus", () => { if (Date.now() - last > 15_000) { last = Date.now(); tickets(); } });
+function shown() {
+  if (document.hidden) return;
+  environment();
+  if (Date.now() - last > 15_000) { last = Date.now(); tickets(); }
+}
+window.addEventListener("focus", shown);
+document.addEventListener("visibilitychange", shown);

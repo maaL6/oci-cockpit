@@ -32,7 +32,7 @@ fn home_with(id: &str) -> tempfile::TempDir {
 }
 
 fn ticket(mine: bool, status: &str) -> Ticket {
-    Ticket { number: 6202, title: "t".into(), status: Some(status.into()), mine, item_id: None, prs: vec![] }
+    Ticket { number: 6202, title: "t".into(), status: Some(status.into()), mine, item_id: None, prs: vec![], free: false, linked: vec![] }
 }
 
 #[test]
@@ -148,4 +148,12 @@ fn session_without_conversation_starts_again_with_the_prompt() {
     assert_eq!(state(&r, &s, l.conf, l.home, 6202).unwrap(), SessionState::None);
     open(&r, &s, &l, 6202, "the prompt", false).unwrap();
     assert!(r.called("the prompt") && !r.called("--resume"));
+}
+
+#[test]
+fn a_ticket_free_to_take_gets_the_development_prompt() {
+    let cfg = Config { prompt_dev: "dev {number}".into(), prompt_ko: "ko".into(), prompt_review: "review".into() };
+    let free = Ticket { free: true, ..ticket(false, "🎁 Anybody can take") };
+    assert_eq!(prompt_for(&cfg, &free), "dev 6202");
+    assert_eq!(prompt_for(&cfg, &Ticket { free: true, ..ticket(false, "👤👤 Pair review") }), "review");
 }

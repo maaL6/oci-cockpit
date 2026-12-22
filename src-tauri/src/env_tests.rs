@@ -13,11 +13,10 @@ fn up() -> FakeRunner {
 }
 
 #[test]
-fn branches_match_whole_number() {
+fn branches_merge_local_and_remote() {
     let refs = "refs/heads/620-a\nrefs/heads/6202-b\nrefs/remotes/origin/6202-b\nrefs/remotes/origin/HEAD\nrefs/heads/dev\n";
     let r = FakeRunner::new().on(&git("for-each-ref"), 0, refs);
-    assert_eq!(branches(&r, 620).unwrap(), ["620-a"]);
-    assert_eq!(branches(&r, 6202).unwrap(), ["6202-b"]);
+    assert_eq!(branches(&r).unwrap(), ["620-a", "6202-b", "HEAD", "dev"]);
 }
 
 #[test]
@@ -96,4 +95,10 @@ fn app_process_detected_while_not_answering() {
 #[test]
 fn app_process_absent_is_not_an_error() {
     assert!(!app_process_running(&FakeRunner::new().on(PGREP, 1, "")).unwrap());
+}
+
+#[test]
+fn pull_accepts_a_branch_deleted_on_github() {
+    let r = FakeRunner::new().on(&git("rev-parse"), 0, "abc").on(&git("-c"), 1, "fatal: couldn't find remote ref 6202-b");
+    assert!(!pull(&r, "6202-b").unwrap());
 }

@@ -4,15 +4,20 @@ A small personal macOS app around the official Claude Code: pick a ticket, press
 
 It is built for one person and one project: the repository, dev container, board and status names are constants in `src-tauri/src/tickets.rs` and `src-tauri/src/env.rs`.
 
+## What the list shows
+
+Your tickets in "To check KO", "In progress" and "Todo", every ticket in "Pair review" (yours are marked), and the unassigned ones in "Anybody can take" (closed at first). Type a number to open any other ticket.
+
 ## What Start does
 
 1. Starts the dev container if it is off.
-2. Finds the ticket's branch, or creates it linked to the issue (your own tickets only), then switches and pulls.
-3. Starts the application, or restarts it if the branch changed.
-4. Moves your ticket to "In progress", only from "Todo" or "To check KO".
-5. Opens Claude Code with a prompt about the ticket.
+2. Assigns the ticket to you if it is in "Anybody can take".
+3. Finds the ticket's branch, or creates it linked to the issue (your own tickets only), then switches and pulls.
+4. Starts the application, or restarts it if the branch changed.
+5. Moves your ticket to "In progress", only from "Todo", "To check KO" or "Anybody can take".
+6. Opens Claude Code with a prompt about the ticket.
 
-It stops and asks before any change when there is uncommitted work, when Claude is working on another ticket, or when several branches match. It never stashes, commits, resets or deletes anything.
+The button says what it will change on GitHub. It stops and asks before any change when there is uncommitted work, when Claude is working on another ticket, or when several branches match. It never stashes, commits, resets or deletes anything.
 
 ## Needs
 

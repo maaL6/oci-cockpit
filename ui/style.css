@@ -61,6 +61,8 @@ details:not([open]) summary { color: var(--soft); font-weight: 500; }
 [data-ticket] { display: flex; align-items: baseline; gap: 9px; width: 100%; padding: 4px 8px; background: none; border-color: transparent; text-align: left; }
 [data-ticket] b { font: 16px var(--din); font-variant-numeric: tabular-nums; }
 [data-ticket] span { flex: 1; overflow: hidden; text-overflow: ellipsis; color: var(--soft); }
+[data-ticket]:not(.mine) b { color: var(--soft); }
+[data-ticket] small { flex: none; }
 [data-ticket] i { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
 [data-ticket][aria-current] { background: var(--panel); border-color: var(--line); }
 [data-ticket][aria-current] span { color: var(--ink); }

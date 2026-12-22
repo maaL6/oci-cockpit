@@ -70,6 +70,7 @@ pub struct Detail {
     ticket: Ticket,
     branches: Vec<String>,
     label: String,
+    effects: Vec<&'static str>,
     session: SessionState,
 }
 
@@ -80,26 +81,26 @@ pub fn boot(app: State<Cockpit>) -> Boot {
 
 #[tauri::command(async)]
 pub fn list_tickets(app: State<Cockpit>) -> Answer<Vec<Section>> {
-    tickets::list_mine(&app.runner).map(tickets::sections)
+    tickets::list_board(&app.runner).map(tickets::sections)
 }
 
-/// Tickets with a session in tmux.
+/// Tickets with a session in tmux, and whether Claude crashed there.
 #[tauri::command(async)]
-pub fn live_sessions(app: State<Cockpit>) -> Answer<Vec<u32>> {
-    Ok(sessions::live(&app.runner, &app.tmux_conf)?.into_iter().map(|(n, _)| n).collect())
+pub fn live_sessions(app: State<Cockpit>) -> Answer<Vec<(u32, bool)>> {
+    sessions::live(&app.runner, &app.tmux_conf)
 }
 
 #[tauri::command(async)]
 pub fn ticket_detail(app: State<Cockpit>, number: u32) -> Answer<Detail> {
     let ticket = tickets::get(&app.runner, number)?;
-    // The container may be off: the branch is then looked up when the ticket starts.
-    let mut branches = env::branches(&app.runner, number).unwrap_or_default();
-    branches.extend(ticket.prs.iter().map(|p| p.branch.clone()));
-    branches.sort();
-    branches.dedup();
-    let label = start::start_label(&ticket, !branches.is_empty());
+    let branches = match env::branches(&app.runner) {
+        Ok(all) => ticket.own_branches(&all),
+        // The container is off: what GitHub knows is enough until the ticket starts.
+        Err(_) => ticket.linked.iter().cloned().chain(ticket.prs.iter().map(|p| p.branch.clone())).collect(),
+    };
+    let effects = start::effects(&ticket, !branches.is_empty());
     let session = sessions::state(&app.runner, &app.store, &app.tmux_conf, &app.home, number)?;
-    Ok(Detail { ticket, branches, label, session })
+    Ok(Detail { ticket, branches, label: start::label(&effects), effects, session })
 }
 
 #[tauri::command(async)]

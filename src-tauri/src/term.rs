@@ -49,12 +49,15 @@ impl Terms {
         drop(pair.slave);
 
         let (input, queue) = channel::<Vec<u8>>();
+        let (alive, gone) = channel::<()>();
         std::thread::spawn(move || {
             for bytes in queue {
                 if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() {
                     break;
                 }
             }
+            // Dropping the writer types Enter and Ctrl-D: wait until no program is left to receive them.
+            let _ = gone.recv();
         });
 
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
@@ -71,6 +74,7 @@ impl Terms {
                 on_data(chunk[..n].to_vec());
             }
             let _ = child.wait();
+            drop(alive);
             open.lock().unwrap().remove(&id);
             on_exit();
         });
@@ -174,5 +178,21 @@ mod tests {
         terms.write(id, &"a".repeat(1_000_000)).ok();
         assert!(start.elapsed() < Duration::from_millis(500));
         terms.close(id);
+    }
+
+    /// Dropping the pty writer sends Enter and Ctrl-D: Claude must never receive them.
+    #[test]
+    fn closing_types_nothing_into_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let (script, got) = (dir.path().join("p.sh"), dir.path().join("got"));
+        let body = "trap '' HUP\nstty raw -echo\nexec 3<&0\ncat <&3 > \"$1\" &\necho ready\nsleep 1\nkill $!\n";
+        std::fs::write(&script, body).unwrap();
+        let terms = Terms::default();
+        let (id, data, exit) = open(&terms, &format!("/bin/sh {} {}", script.display(), got.display()));
+        assert!(wait_for(&data, "ready"));
+        std::thread::sleep(Duration::from_millis(100));
+        terms.close(id);
+        exit.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), b"");
     }
 }

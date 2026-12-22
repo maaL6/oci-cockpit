@@ -5,10 +5,11 @@ const $ = (id) => document.getElementById(id);
 const TICKETS_EVERY = 120_000;
 const ENV_EVERY = 10_000;
 const STEPS = [["container", "Container"], ["branch", "Branch"], ["app", "O'Work"], ["status", "Status"], ["claude", "Claude"]];
+const PAIR_REVIEW = "👤👤 Pair review";
 const MAIN_STATUSES = ["🏃 In progress", "👤👤 Pair review", "🔍 To check"];
 
 const state = {
-  sections: null, live: new Set(), opened: new Set(), env: null, statuses: [],
+  sections: null, live: new Map(), opened: new Set(), env: null, statuses: [],
   number: null, detail: null, notice: null,
   /** The last start: { number, steps, running, error, request }. One at a time, whatever ticket is shown. */
   run: null,
@@ -58,19 +59,39 @@ async function refreshEnv() {
 function renderList() {
   if (!state.sections) return;
   const row = (t) => el("li", {}, el("button", {
-    type: "button", "data-ticket": t.number, class: `${state.live.has(t.number) ? "live" : ""}`, title: t.title,
+    type: "button", "data-ticket": t.number, class: `${state.live.has(t.number) ? "live" : ""} ${t.mine ? "mine" : ""}`, title: t.title,
     "aria-current": t.number === state.number ? "true" : undefined, onclick: () => select(t.number),
-  }, el("b", {}, String(t.number)), el("span", {}, t.title), state.live.has(t.number) ? el("i", { title: "Claude session open" }) : null));
-  $("list").replaceChildren(...(state.sections.length ? state.sections.map((s) => {
+  }, el("b", {}, String(t.number)), el("span", {}, t.title), t.mine && t.status === PAIR_REVIEW ? el("small", {}, "yours") : null, state.live.has(t.number) ? el("i", { title: "Claude session open" }) : null));
+  const shown = new Set(state.sections.flatMap((s) => s.tickets.map((t) => t.number)));
+  // A session keeps running after its ticket has left the groups.
+  const others = [...state.live.keys()].filter((n) => !shown.has(n)).map((number) => ({ number, title: "Claude session", mine: true }));
+  const groups = others.length ? [...state.sections, { status: "Other open sessions", primary: true, tickets: others }] : state.sections;
+  $("list").replaceChildren(...(groups.length ? groups.map((s) => {
     const details = el("details", { open: s.primary || state.opened.has(s.status) },
       el("summary", {}, el("span", {}, s.status), el("small", {}, String(s.tickets.length))), el("ul", {}, s.tickets.map(row)));
     details.addEventListener("toggle", () => details.open ? state.opened.add(s.status) : state.opened.delete(s.status));
     return details;
-  }) : [el("p", { class: "quiet" }, "No open ticket is assigned to you.")]));
+  }) : [el("p", { class: "quiet" }, "Nothing in these groups right now.")]));
+}
+/** Local and cheap: follows sessions that end or crash on their own. */
+async function refreshSessions() {
+  const live = await invoke("live_sessions").catch(() => null);
+  if (!live) return;
+  const before = JSON.stringify([...state.live]);
+  state.live = new Map(live);
+  if (JSON.stringify([...state.live]) === before) return;
+  renderList();
+  const session = !state.live.has(state.number) ? null : state.live.get(state.number) ? "dead" : "live";
+  const known = ["live", "dead"].includes(state.detail?.session) ? state.detail.session : null;
+  if (state.detail && !state.run?.running && session !== known) loadDetail({ quiet: true });
+}
+function loadStatuses() {
+  return invoke("status_options").then((s) => { state.statuses = s ?? []; renderTicket(); }).catch(() => {});
 }
 async function refreshTickets() {
   $("refresh").classList.add("busy");
-  const live = invoke("live_sessions").then((n) => { state.live = new Set(n); }).catch(() => {});
+  const live = refreshSessions();
+  if (!state.statuses.length) loadStatuses();
   try {
     state.sections = await invoke("list_tickets");
     $("list-error").replaceChildren();
@@ -80,6 +101,7 @@ async function refreshTickets() {
   await live;
   $("refresh").classList.remove("busy");
   renderList();
+  if (state.detail && !state.run?.running) loadDetail({ quiet: true });
 }
 
 // ---- selected ticket ----
@@ -97,7 +119,7 @@ function syncTerminal() {
   const number = state.number;
   terminal = attachTerminal($("terminal"), number, {
     onExit: () => { closeTerminal(); if (state.number === number) loadDetail(); refreshTickets(); },
-    onError: (e) => { closeTerminal(); state.notice = { error: e, retry: loadDetail }; renderTicket(); },
+    onError: (e) => { closeTerminal(); state.notice = { error: e, retry: () => loadDetail() }; renderTicket(); },
   });
 }
 async function select(number) {
@@ -109,16 +131,20 @@ async function select(number) {
   }
   await loadDetail();
 }
-async function loadDetail() {
+/** `quiet`: a background refresh. It never shows an error, and leaves the page alone when nothing changed. */
+async function loadDetail({ quiet = false } = {}) {
   const number = state.number;
+  if (number === null) return;
+  const before = JSON.stringify(state.detail);
   try {
     const detail = await invoke("ticket_detail", { number });
     if (state.number !== number) return;
     state.detail = detail;
+    if (quiet && JSON.stringify(detail) === before) return;
     if (state.notice?.error) state.notice = null;
   } catch (e) {
-    if (state.number !== number) return;
-    state.notice = { error: e, retry: loadDetail };
+    if (state.number !== number || quiet) return;
+    state.notice = { error: e, retry: () => loadDetail() };
   }
   renderTicket();
   syncTerminal();
@@ -139,7 +165,7 @@ function renderTicket() {
   const actions = [];
   if (detail) {
     if (session !== "live" || elsewhere) {
-      actions.push(button(busy && mine ? "Starting…" : detail.label, () => start({ number, branch: null, allow_other_sessions: false }),
+      actions.push(button(busy && mine ? "Starting…" : detail.label, () => start({ number, shown: detail.effects, branch: null, allow_other_sessions: false }),
         { class: session === "resumable" && onBranch ? "" : "main", disabled: Boolean(busy) }));
     }
     if (session === "resumable" || session === "dead") {
@@ -154,7 +180,7 @@ function renderTicket() {
   $("ticket").replaceChildren(
     el("div", { class: "title" }, el("span", { class: "number" }, String(number)),
       el("div", {}, el("h1", {}, detail?.ticket.title ?? (notice?.error ? "Ticket not loaded" : "Loading…")),
-        el("p", { class: "status" }, detail ? detail.ticket.status ?? "Not on the board" : "", detail && !detail.ticket.mine ? el("small", {}, "assigned to someone else") : null))),
+        el("p", { class: "status" }, detail ? detail.ticket.status ?? "Not on the board" : "", detail && !detail.ticket.mine ? el("small", {}, detail.ticket.free ? "assigned to nobody" : "assigned to someone else") : null))),
     el("div", { class: "actions" }, actions),
     ...(mine ? [checklist(mine)] : []),
     ...(elsewhere && !busy ? [el("p", { class: "caution" }, `The code is on ${branch || "no branch"}, not on this ticket. Start changes the branch.`)] : []),
@@ -193,6 +219,9 @@ async function moveTo(ticket, target, menu) {
   if (state.number === number) {
     await loadDetail();
     if (state.number === number) { state.notice = notice; renderTicket(); }
+  } else if (notice.error || !notice.text.startsWith("Moved")) {
+    // The user has moved on: a change that did not happen must still be known.
+    dialog(`${number} was not moved to ${target}`, [el("p", {}, notice.text ?? messageOf(notice.error))]);
   }
   refreshTickets();
 }
@@ -228,6 +257,7 @@ async function start(request) {
   run.running = false;
   if (outcome && outcome.kind !== "ready" && state.run === run) state.run = null;
   if (outcome) ask(outcome, request);
+  if (outcome?.kind === "changed" && state.number === number) state.notice = { text: `This ticket changed on GitHub. The button now says “${outcome.label}”. Nothing was done.` };
   refreshEnv();
   refreshTickets();
   if (state.number === number) {
@@ -240,12 +270,12 @@ const ASK = {
     el("p", {}, `Starting ${request.number} changes the branch. Commit these files or put them away first. Cockpit never does it for you.`),
     el("pre", {}, files.join("\n"))], [["Retry", request]]],
   other_sessions: ({ numbers }, request) => ["Claude is working on another ticket", [
-    el("p", {}, `Open now: ${numbers.map((n) => `#${n}`).join(", ")}.`),
+    el("p", {}, `Starting ${request.number} changes the branch. Claude is open on: ${numbers.map((n) => `#${n}`).join(", ")}.`),
     el("p", {}, "All sessions share one code folder. If the branch changes here, it changes for them too.")],
     [["Change branch anyway", { ...request, allow_other_sessions: true }]]],
   choose_branch: ({ branches }, request) => ["Which branch?", [el("p", {}, `Several branches belong to ${request.number}.`)],
     branches.map((b) => [b, { ...request, branch: b }])],
-  no_branch: (_, request) => ["No branch yet", [el("p", {}, `${request.number} is assigned to someone else and has no branch, so there is nothing to check out.`)], []],
+  no_branch: (_, request) => ["No branch yet", [el("p", {}, `${request.number} is not assigned to you and has no branch, so there is nothing to check out.`)], []],
 };
 function ask(outcome, request) {
   if (!ASK[outcome.kind]) return;
@@ -273,7 +303,7 @@ function every(delay, work) {
   return loop;
 }
 $("open-app").addEventListener("click", () => link("app", 0));
-$("refresh").addEventListener("click", refreshTickets);
+$("refresh").addEventListener("click", () => refreshTickets());
 $("open-number").addEventListener("submit", (e) => {
   e.preventDefault();
   const number = Number($("number").value.trim().replace(/^#/, ""));
@@ -286,8 +316,8 @@ invoke("boot").then(({ missing, configError }) => {
   const problems = [missing.length && `Not found on this Mac: ${missing.join(", ")}. Install it, then restart Cockpit.`, configError && `Default prompts are used. ${configError}`];
   $("boot-error").replaceChildren(...problems.filter(Boolean).map((p) => errorBox(p)));
 });
-invoke("status_options").then((s) => { state.statuses = s ?? []; renderTicket(); }).catch(() => {});
-every(ENV_EVERY, refreshEnv);
+loadStatuses();
+every(ENV_EVERY, () => Promise.all([refreshEnv(), refreshSessions()]));
 const tickets = every(TICKETS_EVERY, refreshTickets);
 let last = Date.now();
 window.addEventListener("focus", () => { if (Date.now() - last > 15_000) { last = Date.now(); tickets(); } });

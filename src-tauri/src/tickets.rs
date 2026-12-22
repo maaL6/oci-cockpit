@@ -12,12 +12,15 @@ pub const TODO: &str = "▶ Todo";
 pub const TO_CHECK_KO: &str = "🥊 To check KO";
 pub const IN_PROGRESS: &str = "🏃 In progress";
 pub const PAIR_REVIEW: &str = "👤👤 Pair review";
-/// The groups that wait for the user, in display order.
-const PRIMARY: [&str; 4] = [TO_CHECK_KO, IN_PROGRESS, TODO, PAIR_REVIEW];
+pub const ANYBODY: &str = "🎁 Anybody can take";
+/// The groups shown, in order, and whether they start open.
+const GROUPS: [(&str, bool); 5] =
+    [(TO_CHECK_KO, true), (IN_PROGRESS, true), (TODO, true), (PAIR_REVIEW, true), (ANYBODY, false)];
 
 const ISSUE_FIELDS: &str = "number title assignees(first: 10) { nodes { login } } \
     projectItems(first: 10) { nodes { id project { number } \
       fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } \
+    linkedBranches(first: 5) { nodes { ref { name } } } \
     closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number headRefName } }";
 
 #[derive(Clone, Debug, Serialize)]
@@ -32,8 +35,26 @@ pub struct Ticket {
     pub title: String,
     pub status: Option<String>,
     pub mine: bool,
+    /// Assigned to nobody.
+    pub free: bool,
     pub item_id: Option<String>,
     pub prs: Vec<Pr>,
+    /// Branches GitHub shows under "Development".
+    pub linked: Vec<String>,
+}
+
+impl Ticket {
+    /// Among `all`, the branches of this ticket: named `<number>-…`, linked on GitHub, or used by its pull request.
+    pub fn own_branches(&self, all: &[String]) -> Vec<String> {
+        let prefix = format!("{}-", self.number);
+        let known = |b: &String| self.linked.contains(b) || self.prs.iter().any(|p| p.branch == *b);
+        all.iter().filter(|b| b.starts_with(&prefix) || known(b)).cloned().collect()
+    }
+
+    /// Waiting for someone to take it.
+    pub fn can_be_taken(&self) -> bool {
+        self.free && self.status.as_deref() == Some(ANYBODY)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,21 +101,39 @@ fn parse(issue: &Value, viewer: &str) -> Option<Ticket> {
         title: text(&issue["title"])?,
         status: item.and_then(|i| text(&i["fieldValueByName"]["name"])),
         mine: nodes(&issue["assignees"]).any(|a| a["login"] == viewer),
+        free: nodes(&issue["assignees"]).next().is_none(),
         item_id: item.and_then(|i| text(&i["id"])),
         prs: nodes(&issue["closedByPullRequestsReferences"])
             .filter_map(|p| Some(Pr { number: p["number"].as_u64()? as u32, branch: text(&p["headRefName"])? }))
             .collect(),
+        linked: nodes(&issue["linkedBranches"]).filter_map(|b| text(&b["ref"]["name"])).collect(),
     })
 }
 
-/// The open tickets assigned to the user.
-pub fn list_mine(r: &dyn Runner) -> Result<Vec<Ticket>, CmdError> {
+/// The user's open tickets, the ones anybody can take, and every ticket in pair review.
+pub fn list_board(r: &dyn Runner) -> Result<Vec<Ticket>, CmdError> {
+    let items = format!("nodes {{ content {{ ... on Issue {{ {ISSUE_FIELDS} }} }} }}");
     let query = format!(
-        "query Mine($q: String!) {{ viewer {{ login }} search(first: 100, type: ISSUE, query: $q) {{ nodes {{ ... on Issue {{ {ISSUE_FIELDS} }} }} }} }}"
+        "query Board($mine: String!, $owner: String!, $take: String!, $pair: String!, $project: Int!) {{ viewer {{ login }} \
+        search(first: 100, type: ISSUE, query: $mine) {{ nodes {{ ... on Issue {{ {ISSUE_FIELDS} }} }} }} \
+        organization(login: $owner) {{ projectV2(number: $project) {{ \
+        take: items(first: 100, query: $take) {{ {items} }} pair: items(first: 100, query: $pair) {{ {items} }} }} }} }}"
     );
-    let data = graphql(r, &query, &[("q", &format!("repo:{REPO} is:issue is:open assignee:@me"))], &[])?;
+    let mine = format!("repo:{REPO} is:issue is:open assignee:@me");
+    let take = format!("repo:{REPO} is:issue is:open no:assignee status:\"{ANYBODY}\"");
+    let pair = format!("repo:{REPO} is:issue is:open status:\"{PAIR_REVIEW}\"");
+    let strings = [("mine", mine.as_str()), ("owner", OWNER), ("take", &take), ("pair", &pair)];
+    let data = graphql(r, &query, &strings, &[("project", PROJECT)])?;
     let viewer = data["viewer"]["login"].as_str().unwrap_or_default();
-    Ok(nodes(&data["search"]).filter_map(|i| parse(i, viewer)).collect())
+    let project = &data["organization"]["projectV2"];
+    let on_board = nodes(&project["pair"]).chain(nodes(&project["take"])).map(|item| &item["content"]);
+    let mut out: Vec<Ticket> = Vec::new();
+    for ticket in nodes(&data["search"]).chain(on_board).filter_map(|i| parse(i, viewer)) {
+        if out.iter().all(|t| t.number != ticket.number) {
+            out.push(ticket);
+        }
+    }
+    Ok(out)
 }
 
 pub fn get(r: &dyn Runner, number: u32) -> Result<Ticket, CmdError> {
@@ -113,15 +152,13 @@ pub fn get(r: &dyn Runner, number: u32) -> Result<Ticket, CmdError> {
     parse(&data["repository"]["issue"], data["viewer"]["login"].as_str().unwrap_or_default()).ok_or_else(not_found)
 }
 
-/// Groups tickets by status: first the groups that wait for the user, then the others as they come.
+/// Sorts tickets into the groups shown; tickets in any other status are left out.
 pub fn sections(tickets: Vec<Ticket>) -> Vec<Section> {
     let mut out: Vec<Section> =
-        PRIMARY.iter().map(|s| Section { status: s.to_string(), primary: true, tickets: vec![] }).collect();
+        GROUPS.iter().map(|(s, primary)| Section { status: s.to_string(), primary: *primary, tickets: vec![] }).collect();
     for ticket in tickets {
-        let status = ticket.status.clone().unwrap_or_else(|| "No status".into());
-        match out.iter_mut().find(|s| s.status == status) {
-            Some(section) => section.tickets.push(ticket),
-            None => out.push(Section { status, primary: false, tickets: vec![ticket] }),
+        if let Some(section) = out.iter_mut().find(|s| Some(&s.status) == ticket.status.as_ref()) {
+            section.tickets.push(ticket);
         }
     }
     out.retain(|s| !s.tickets.is_empty());
@@ -176,10 +213,9 @@ pub fn set_status(r: &dyn Runner, number: u32, expected: Option<&str>, target: &
     Ok(StatusChange::Changed)
 }
 
-/// Branches GitHub shows under "Development" on the issue.
-pub fn linked_branches(r: &dyn Runner, number: u32) -> Result<Vec<String>, CmdError> {
-    let out = run_ok(r, Tool::Gh, &["issue", "develop", "--list", &number.to_string(), "-R", REPO])?;
-    Ok(out.lines().filter_map(|l| l.split('\t').next()).map(str::trim).filter(|b| !b.is_empty()).map(String::from).collect())
+/// Takes a ticket that nobody has.
+pub fn assign_to_me(r: &dyn Runner, number: u32) -> Result<(), CmdError> {
+    run_ok(r, Tool::Gh, &["issue", "edit", &number.to_string(), "-R", REPO, "--add-assignee", "@me"]).map(drop)
 }
 
 /// Same as "Create a branch" on the issue page: GitHub picks the name and links the branch.

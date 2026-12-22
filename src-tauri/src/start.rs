@@ -6,12 +6,14 @@ use crate::config::{Config, SessionStore};
 use crate::env;
 use crate::runner::{CmdError, Runner};
 use crate::sessions::{self, Launch};
-use crate::tickets::{self, StatusChange, Ticket, IN_PROGRESS, TODO, TO_CHECK_KO};
+use crate::tickets::{self, StatusChange, Ticket, ANYBODY, IN_PROGRESS, TODO, TO_CHECK_KO};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct StartRequest {
     pub number: u32,
+    /// The effects written on the button that was pressed; nothing else may happen on GitHub.
+    pub shown: Vec<String>,
     pub branch: Option<String>,
     #[serde(default)]
     pub allow_other_sessions: bool,
@@ -34,6 +36,10 @@ pub enum StartOutcome {
     },
     /// Someone else's ticket, without a branch.
     NoBranch,
+    /// The ticket changed on GitHub: Start would now do more than its button said.
+    Changed {
+        label: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -72,31 +78,30 @@ fn skipped(note: impl Into<String>) -> Note {
     (StepState::Skipped, note.into())
 }
 
-fn moves_to_in_progress(ticket: &Ticket) -> bool {
-    ticket.mine && matches!(ticket.status.as_deref(), Some(TODO | TO_CHECK_KO))
+fn becomes_mine(ticket: &Ticket) -> bool {
+    ticket.mine || ticket.can_be_taken()
 }
 
-pub fn start_label(ticket: &Ticket, has_branch: bool) -> String {
-    let creates = ticket.mine && !has_branch;
-    let effects: Vec<&str> = [(creates, "create branch"), (moves_to_in_progress(ticket), "→ In progress")]
-        .iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, s)| *s)
-        .collect();
+fn moves_to_in_progress(ticket: &Ticket) -> bool {
+    becomes_mine(ticket) && matches!(ticket.status.as_deref(), Some(TODO | TO_CHECK_KO | ANYBODY))
+}
+
+/// What Start would change on GitHub.
+pub fn effects(ticket: &Ticket, has_branch: bool) -> Vec<&'static str> {
+    let all = [
+        (ticket.can_be_taken(), "assign to me"),
+        (becomes_mine(ticket) && !has_branch, "create branch"),
+        (moves_to_in_progress(ticket), "→ In progress"),
+    ];
+    all.into_iter().filter(|(on, _)| *on).map(|(_, effect)| effect).collect()
+}
+
+pub fn label(effects: &[&str]) -> String {
     if effects.is_empty() {
         "Start".into()
     } else {
         format!("Start ({})", effects.join(", "))
     }
-}
-
-/// Every branch that may belong to the ticket: by name, or linked on GitHub.
-fn candidates(r: &dyn Runner, number: u32) -> Result<Vec<String>, CmdError> {
-    let mut all = env::branches(r, number)?;
-    all.extend(tickets::linked_branches(r, number)?);
-    all.sort();
-    all.dedup();
-    Ok(all)
 }
 
 enum Branch {
@@ -107,7 +112,11 @@ enum Branch {
 fn prepare_branch(r: &dyn Runner, l: &Launch, req: &StartRequest, ticket: &Ticket) -> Result<Branch, CmdError> {
     env::fetch(r)?;
     let git = env::git_state(r)?;
-    let found = candidates(r, req.number)?;
+    let found = ticket.own_branches(&env::branches(r)?);
+    let effects = effects(ticket, !found.is_empty());
+    if effects.iter().any(|e| !req.shown.iter().any(|s| s == e)) {
+        return Ok(Branch::Ask(StartOutcome::Changed { label: label(&effects) }));
+    }
 
     // `None` = to be created.
     let wanted = match &req.branch {
@@ -115,7 +124,7 @@ fn prepare_branch(r: &dyn Runner, l: &Launch, req: &StartRequest, ticket: &Ticke
         Some(b) => return Err(CmdError::new("branch", format!("{b} does not belong to #{}", req.number))),
         None if found.contains(&git.branch) => Some(git.branch.clone()),
         None => match found.as_slice() {
-            [] if !ticket.mine => return Ok(Branch::Ask(StartOutcome::NoBranch)),
+            [] if !becomes_mine(ticket) => return Ok(Branch::Ask(StartOutcome::NoBranch)),
             [] => None,
             [only] => Some(only.clone()),
             _ => return Ok(Branch::Ask(StartOutcome::ChooseBranch { branches: found })),
@@ -123,6 +132,7 @@ fn prepare_branch(r: &dyn Runner, l: &Launch, req: &StartRequest, ticket: &Ticke
     };
 
     if wanted.as_ref() == Some(&git.branch) {
+        take(r, ticket)?;
         if !git.dirty.is_empty() {
             return Ok(Branch::Ready { switched: false, note: "Uncommitted changes, pull skipped".into() });
         }
@@ -140,6 +150,7 @@ fn prepare_branch(r: &dyn Runner, l: &Launch, req: &StartRequest, ticket: &Ticke
         return Ok(Branch::Ask(StartOutcome::OtherSessions { numbers: others }));
     }
 
+    take(r, ticket)?;
     let (branch, created) = match wanted {
         Some(branch) => (branch, false),
         None => {
@@ -151,6 +162,13 @@ fn prepare_branch(r: &dyn Runner, l: &Launch, req: &StartRequest, ticket: &Ticke
     env::switch(r, &branch)?;
     env::pull(r, &branch)?;
     Ok(Branch::Ready { switched: true, note: if created { format!("Created {branch}") } else { branch } })
+}
+
+fn take(r: &dyn Runner, ticket: &Ticket) -> Result<(), CmdError> {
+    if ticket.can_be_taken() {
+        tickets::assign_to_me(r, ticket.number)?;
+    }
+    Ok(())
 }
 
 fn prepare_app(r: &dyn Runner, switched: bool) -> Result<Note, CmdError> {

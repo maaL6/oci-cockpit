@@ -1,12 +1,11 @@
 use super::*;
 use crate::runner::fake::FakeRunner;
 use crate::sessions::tests::{launch, LIST, NEW};
-use crate::tickets::tests::{issue, one, OPTIONS, SET, STATUSES, TICKET};
+use crate::tickets::tests::{issue, issue_linked, one, OPTIONS, SET, STATUSES, TICKET};
 
 const GIT: &str = "docker exec -w /workspaces/owork owork_devcontainer-owork_devcontainer-1 git";
 const PGREP: &str = "docker exec owork_devcontainer-owork_devcontainer-1 pgrep";
 const STARTDEV: &str = "docker exec -d";
-const LINKED: &str = "gh issue develop --list";
 
 struct World {
     status: &'static str,
@@ -14,7 +13,8 @@ struct World {
     current: &'static str,
     dirty: &'static str,
     refs: &'static str,
-    linked: &'static str,
+    pr: Option<&'static str>,
+    linked: &'static [&'static str],
     sessions: &'static str,
     app: i32,
     pull: i32,
@@ -28,7 +28,8 @@ impl Default for World {
             current: "dev",
             dirty: "",
             refs: "refs/heads/dev\nrefs/remotes/origin/6202-b\n",
-            linked: "",
+            pr: None,
+            linked: &[],
             sessions: "",
             app: 0,
             pull: 0,
@@ -41,14 +42,13 @@ impl World {
         let git = |c: &str| format!("{GIT} {c}");
         let creds = "-c credential.helper= -c credential.helper=!gh auth git-credential";
         FakeRunner::new()
-            .on(TICKET, 0, &one(&issue(6202, Some(self.status), self.assignee, None)))
+            .on(TICKET, 0, &one(&issue_linked(6202, Some(self.status), self.assignee, self.pr, self.linked)))
             .on("docker version", 0, "29")
             .on("docker inspect", 0, "true")
             .on(&git("branch --show-current"), 0, self.current)
             .on(&git("--no-optional-locks status"), 0, self.dirty)
             .on(&git(&format!("{creds} fetch")), 0, "")
             .on(&git("for-each-ref"), 0, self.refs)
-            .on(LINKED, 0, self.linked)
             .on(LIST, 0, self.sessions)
             .on(&git("switch"), 0, "")
             .on(&git("rev-parse"), 0, "abc")
@@ -79,11 +79,12 @@ fn go(r: &FakeRunner, req: StartRequest) -> (Result<StartOutcome, CmdError>, Eve
 }
 
 fn plain() -> StartRequest {
-    StartRequest { number: 6202, branch: None, allow_other_sessions: false }
+    let shown = ["assign to me", "create branch", "→ In progress"].map(String::from).to_vec();
+    StartRequest { number: 6202, shown, branch: None, allow_other_sessions: false }
 }
 
 fn no_writes(r: &FakeRunner) {
-    for part in ["git switch", " pull ", "develop 6202", "mutation", "docker restart", "new-session", "startdev"] {
+    for part in ["git switch", " pull ", "develop 6202", "issue edit", "mutation", "docker restart", "new-session", "startdev"] {
         assert!(!r.called(part), "{part} should not run: {:?}", r.calls());
     }
 }
@@ -161,8 +162,7 @@ fn never_creates_branch_for_others() {
 #[test]
 fn several_branches_asks() {
     let world = World {
-        refs: "refs/heads/6202-a\nrefs/remotes/origin/6202-b\n",
-        linked: "feature-x\turl\n6202-a\turl\n",
+        refs: "refs/heads/6202-a\nrefs/remotes/origin/6202-b\nrefs/remotes/origin/feature-x\n", linked: &["feature-x", "6202-a"],
         ..World::default()
     };
     let r = world.runner();
@@ -253,14 +253,57 @@ fn failed_step_reports_and_stops() {
 }
 
 #[test]
+fn pull_request_branch_with_another_name_is_used() {
+    let world = World { refs: "refs/remotes/origin/fix/rounding\n", pr: Some("fix/rounding"), ..World::default() };
+    let r = world.runner().on("docker restart", 0, "");
+    assert_eq!(go(&r, plain()).0.unwrap(), StartOutcome::Ready);
+    assert!(r.called("git switch fix/rounding") && !r.called("issue develop"));
+}
+
+#[test]
+fn free_ticket_is_taken_after_every_check() {
+    let free = || World { status: "🎁 Anybody can take", assignee: "", refs: "refs/heads/dev\n", ..World::default() };
+    let r = World { dirty: " M a.js\n", ..free() }.runner();
+    assert!(matches!(go(&r, plain()).0.unwrap(), StartOutcome::Dirty { .. }));
+    no_writes(&r);
+
+    let r = free()
+        .runner()
+        .on(TICKET, 0, &one(&issue(6202, Some("🎁 Anybody can take"), "me", None)))
+        .on(TICKET, 0, &one(&issue(6202, Some("🏃 In progress"), "me", None)))
+        .on("gh issue edit 6202", 0, "")
+        .on("gh issue develop 6202", 0, "github.com/owork-oci/owork/tree/6202-new\n")
+        .on("docker restart", 0, "")
+        .on(OPTIONS, 0, STATUSES)
+        .on(SET, 0, "{}");
+    assert_eq!(go(&r, plain()).0.unwrap(), StartOutcome::Ready);
+    let calls = r.calls();
+    let at = |part: &str| calls.iter().position(|c| c.contains(part)).unwrap_or_else(|| panic!("{part}"));
+    assert!(at("--add-assignee @me") < at("issue develop") && at("git switch 6202-new") < at("mutation"));
+    assert!(r.called("DEV 6202"));
+}
+
+#[test]
+fn an_effect_that_was_not_shown_stops_everything() {
+    // The button read "Start" while the ticket was In progress; QA has moved it since.
+    let r = World { status: "🥊 To check KO", current: "6202-b", ..World::default() }.runner();
+    let out = go(&r, StartRequest { shown: vec![], ..plain() }).0.unwrap();
+    assert_eq!(out, StartOutcome::Changed { label: "Start (→ In progress)".into() });
+    no_writes(&r);
+}
+
+#[test]
 fn labels() {
     let label = |status: &str, assignee: &str, has_branch| {
         let r = FakeRunner::new().on(TICKET, 0, &one(&issue(1, Some(status), assignee, None)));
-        start_label(&tickets::get(&r, 1).unwrap(), has_branch)
+        label(&effects(&tickets::get(&r, 1).unwrap(), has_branch))
     };
     assert_eq!(label("▶ Todo", "me", false), "Start (create branch, → In progress)");
     assert_eq!(label("🥊 To check KO", "me", true), "Start (→ In progress)");
     assert_eq!(label("🎩 PO check", "me", false), "Start (create branch)");
     assert_eq!(label("🏃 In progress", "me", true), "Start");
     assert_eq!(label("▶ Todo", "other", false), "Start");
+    assert_eq!(label("🎁 Anybody can take", "", false), "Start (assign to me, create branch, → In progress)");
+    assert_eq!(label("🎁 Anybody can take", "me", true), "Start (→ In progress)");
+    assert_eq!(label("🎁 Anybody can take", "other", false), "Start");
 }

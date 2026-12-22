@@ -87,14 +87,12 @@ pub fn fetch(r: &dyn Runner) -> Result<(), CmdError> {
     run_ok_for(r, Tool::Docker, &git_args(&args), NETWORK).map(drop)
 }
 
-/// Branches named `<number>-…`, local or on origin, without duplicates.
-pub fn branches(r: &dyn Runner, number: u32) -> Result<Vec<String>, CmdError> {
+/// Every branch, local or on origin, without duplicates.
+pub fn branches(r: &dyn Runner) -> Result<Vec<String>, CmdError> {
     let refs = git(r, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"])?;
-    let prefix = format!("{number}-");
     let mut out: Vec<String> = refs
         .lines()
         .filter_map(|l| l.strip_prefix("refs/heads/").or_else(|| l.strip_prefix("refs/remotes/origin/")))
-        .filter(|b| b.starts_with(&prefix))
         .map(String::from)
         .collect();
     out.sort();
@@ -107,15 +105,18 @@ pub fn switch(r: &dyn Runner, branch: &str) -> Result<(), CmdError> {
     git(r, &["switch", branch]).map(drop)
 }
 
-/// Returns false when the branch is not on origin yet.
+/// Returns false when the branch is not on origin: never pushed, or deleted there after a merge.
 pub fn pull(r: &dyn Runner, branch: &str) -> Result<bool, CmdError> {
     let remote = format!("refs/remotes/origin/{branch}");
     if r.run(Tool::Docker, &git_args(&["rev-parse", "--verify", "--quiet", &remote]), SHORT)?.code != 0 {
         return Ok(false);
     }
     let args = [&CREDENTIALS[..], &["pull", "--ff-only", "origin", branch]].concat();
-    run_ok_for(r, Tool::Docker, &git_args(&args), NETWORK)?;
-    Ok(true)
+    match run_ok_for(r, Tool::Docker, &git_args(&args), NETWORK) {
+        Ok(_) => Ok(true),
+        Err(e) if e.message.contains("couldn't find remote ref") => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// True as soon as `startdev` runs, even while the application is still booting.

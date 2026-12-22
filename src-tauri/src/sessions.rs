@@ -76,6 +76,7 @@ pub fn state(r: &dyn Runner, store: &SessionStore, conf: &Path, home: &Path, num
 
 pub fn prompt_for(cfg: &Config, ticket: &Ticket) -> String {
     let template = match ticket.status.as_deref() {
+        _ if ticket.can_be_taken() => &cfg.prompt_dev,
         _ if !ticket.mine => &cfg.prompt_review,
         Some(PAIR_REVIEW) => &cfg.prompt_review,
         Some(TO_CHECK_KO) => &cfg.prompt_ko,

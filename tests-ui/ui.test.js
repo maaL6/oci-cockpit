@@ -17,18 +17,19 @@ after(() => browser.close());
 
 const ticket = (number, status, extra = {}) => ({ number, title: `Sample ticket ${number}`, status, mine: true, item_id: "I", prs: [], ...extra });
 const detail = (number, extra = {}) => ({
-  ticket: ticket(number, "🏃 In progress", extra.ticket), branches: [`${number}-sample`], label: "Start", session: "none", ...extra, ...(extra.ticket ? { ticket: ticket(number, "🏃 In progress", extra.ticket) } : {}),
+  ticket: ticket(number, "🏃 In progress", extra.ticket), branches: [`${number}-sample`], label: "Start", effects: [], session: "none", ...extra, ...(extra.ticket ? { ticket: ticket(number, "🏃 In progress", extra.ticket) } : {}),
 });
 const SECTIONS = [
   { status: "🥊 To check KO", primary: true, tickets: [ticket(6301, "🥊 To check KO")] },
   { status: "🏃 In progress", primary: true, tickets: [ticket(6202, "🏃 In progress")] },
-  { status: "🎩 PO check", primary: false, tickets: [ticket(6151, "🎩 PO check"), ticket(6071, "🎩 PO check")] },
+  { status: "🎁 Anybody can take", primary: false, tickets: [ticket(6151, "🎁 Anybody can take", { mine: false }), ticket(6071, "🎁 Anybody can take", { mine: false })] },
 ];
 const ENV = { docker: true, container: true, app: true, git: { branch: "6202-sample", dirty: [] } };
 
 /** `answers[cmd]`: list of replies used in order, the last one repeats. `{ fail }` rejects, `{ steps, value }` sends steps. */
 async function open(answers = {}, viewport = { width: 1440, height: 900 }) {
   const page = await browser.newPage({ viewport, colorScheme: answers.scheme ?? "light" });
+  if (answers.clock) await page.clock.install();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript((answers) => {
@@ -40,6 +41,7 @@ async function open(answers = {}, viewport = { width: 1440, height: 900 }) {
       for (const [name, value] of Object.entries(args)) if (value instanceof Channel) window.channels[name] = value;
       const list = answers[cmd] ?? [null];
       const reply = list.length > 1 ? list.shift() : list[0];
+      if (reply?.wait) await new Promise((done) => setTimeout(done, reply.wait));
       if (reply?.fail) throw { command: "gh api graphql", message: reply.fail };
       if (reply?.steps) {
         for (const s of reply.steps) args.onStep.onmessage(s);
@@ -50,7 +52,7 @@ async function open(answers = {}, viewport = { width: 1440, height: 900 }) {
     };
     window.__TAURI__ = { core: { invoke, Channel } };
   }, {
-    boot: [{ missing: [], configError: null }], list_tickets: [SECTIONS], live_sessions: [[6202]], env_status: [ENV],
+    boot: [{ missing: [], configError: null }], list_tickets: [SECTIONS], live_sessions: [[[6202, false]]], env_status: [ENV],
     status_options: [["▶ Todo", "🥊 To check KO", "🏃 In progress", "👤👤 Pair review", "🔍 To check", "🎩 PO check"]],
     ticket_detail: [detail(6202)], term_attach: [1], ...answers,
   });
@@ -72,7 +74,7 @@ test("groups_and_collapsed_sections", async () => {
   const page = await open();
   await page.locator('[data-ticket="6301"]').waitFor();
   assert.equal(await page.locator('[data-ticket="6151"]').isVisible(), false);
-  await page.getByText("🎩 PO check").click();
+  await page.getByText("🎁 Anybody can take").click();
   assert.equal(await page.locator('[data-ticket="6151"]').isVisible(), true);
   assert.match(await page.locator('[data-ticket="6202"]').getAttribute("class"), /live/);
   await page.done();
@@ -214,6 +216,58 @@ test("warns_when_code_is_on_another_branch", async () => {
 test("missing_tool_is_named", async () => {
   const page = await open({ boot: [{ missing: ["tmux"], configError: null }] });
   await see(page, "tmux");
+  await page.done();
+});
+
+test("sends_the_effects_that_were_shown", async () => {
+  const page = await open({ ticket_detail: [detail(6202, { label: "Start (→ In progress)", effects: ["→ In progress"] })], start_ticket: [{ kind: "changed", label: "Start (create branch)" }] });
+  await pick(page, 6202);
+  await page.getByRole("button", { name: "Start (→ In progress)" }).click();
+  await see(page, "changed on GitHub");
+  assert.deepEqual((await page.calls("start_ticket"))[0].request.shown, ["→ In progress"]);
+  await page.done();
+});
+
+test("status_failure_is_shown_after_leaving_the_ticket", async () => {
+  const page = await open({ ticket_detail: [detail(6202), detail(6301)], change_status: [{ wait: 400, fail: "HTTP 502" }] });
+  await pick(page, 6202);
+  await page.getByLabel("Move to").selectOption("👤👤 Pair review");
+  await pick(page, 6301);
+  await page.locator("dialog", { hasText: "6202" }).waitFor({ timeout: 3000 });
+  await page.locator("dialog", { hasText: "HTTP 502" }).waitFor({ timeout: 3000 });
+  await page.done();
+});
+
+test("status_menu_comes_back_after_an_offline_start", async () => {
+  const page = await open({ status_options: [{ fail: "offline" }, { fail: "offline" }, ["🏃 In progress", "👤👤 Pair review"]] });
+  await pick(page, 6202);
+  await page.getByRole("button", { name: "Refresh tickets" }).click();
+  await page.getByLabel("Move to").waitFor({ timeout: 3000 });
+  await page.done();
+});
+
+test("crashed_session_offers_resume_by_itself", async () => {
+  const page = await open({ clock: true, live_sessions: [[[6202, false]], [[6202, false]], [[6202, true]]], ticket_detail: [detail(6202, { session: "live" }), detail(6202, { session: "dead" })] });
+  await pick(page, 6202);
+  await page.locator(".xterm").waitFor({ timeout: 3000 });
+  for (let i = 0; i < 4; i++) await page.clock.runFor(10_100);
+  await page.getByRole("button", { name: "Resume" }).waitFor({ timeout: 3000 });
+  await page.done();
+});
+
+test("open_menu_survives_a_background_refresh", async () => {
+  const page = await open({ clock: true });
+  await pick(page, 6202);
+  await page.getByLabel("Move to").evaluate((menu) => { menu.dataset.same = "yes"; });
+  await page.clock.runFor(130_000);
+  await page.waitForFunction(() => window.calls.filter((c) => c.cmd === "list_tickets").length >= 2, null, { timeout: 3000 });
+  assert.equal(await page.getByLabel("Move to").getAttribute("data-same"), "yes");
+  await page.done();
+});
+
+test("sessions_outside_the_groups_stay_reachable", async () => {
+  const page = await open({ live_sessions: [[[6202, false], [5555, false]]] });
+  await page.locator('[data-ticket="5555"]').waitFor({ timeout: 3000 });
   await page.done();
 });
 

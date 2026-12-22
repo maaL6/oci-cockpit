@@ -7,7 +7,7 @@ use cockpit_lib::{env, runner::SystemRunner, tickets};
 fn live_list() {
     let (r, missing) = SystemRunner::detect();
     assert!(missing.is_empty(), "missing: {missing:?}");
-    for s in tickets::sections(tickets::list_mine(&r).unwrap()) {
+    for s in tickets::sections(tickets::list_board(&r).unwrap()) {
         let numbers: Vec<_> = s.tickets.iter().map(|t| (t.number, t.prs.iter().map(|p| p.number).collect::<Vec<_>>())).collect();
         println!("{} primary={} {numbers:?}", s.status, s.primary);
     }

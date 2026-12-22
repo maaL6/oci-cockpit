@@ -1,1 +1,32 @@
-<!doctype html><title>Cockpit</title>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Cockpit</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="panel">
+    <div id="lamps" role="status" aria-label="Environment"></div>
+    <button id="open-app" type="button">Open O'Work</button>
+  </header>
+  <nav id="side" aria-label="Tickets">
+    <div id="find">
+      <form id="open-number"><input id="number" aria-label="Open ticket number" placeholder="Ticket number" inputmode="numeric" autocomplete="off"></form>
+      <button id="refresh" type="button" aria-label="Refresh tickets" title="Refresh tickets">↻</button>
+    </div>
+    <div id="list-error"></div>
+    <div id="list"></div>
+  </nav>
+  <main id="main">
+    <div id="boot-error"></div>
+    <section id="ticket" hidden></section>
+    <div id="terminal"></div>
+    <p id="empty">Pick a ticket to see it here, or type its number.</p>
+  </main>
+  <dialog id="dialog"></dialog>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

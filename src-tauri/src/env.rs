@@ -73,7 +73,8 @@ pub fn ensure_container(r: &dyn Runner) -> Result<bool, CmdError> {
 pub fn git_state(r: &dyn Runner) -> Result<GitState, CmdError> {
     Ok(GitState {
         branch: git(r, &["branch", "--show-current"])?.trim().to_string(),
-        dirty: git(r, &["status", "--porcelain"])?.lines().filter(|l| !l.is_empty()).map(String::from).collect(),
+        // Read often, next to other sessions: must never hold the index lock.
+        dirty: git(r, &["--no-optional-locks", "status", "--porcelain"])?.lines().filter(|l| !l.is_empty()).map(String::from).collect(),
     })
 }
 

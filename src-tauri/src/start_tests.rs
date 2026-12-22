@@ -45,7 +45,7 @@ impl World {
             .on("docker version", 0, "29")
             .on("docker inspect", 0, "true")
             .on(&git("branch --show-current"), 0, self.current)
-            .on(&git("status"), 0, self.dirty)
+            .on(&git("--no-optional-locks status"), 0, self.dirty)
             .on(&git(&format!("{creds} fetch")), 0, "")
             .on(&git("for-each-ref"), 0, self.refs)
             .on(LINKED, 0, self.linked)

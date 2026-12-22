@@ -114,8 +114,8 @@ mod tests {
         let mut words = command.split(' ').map(String::from);
         let program = words.next().unwrap();
         let spec = Spec { program: Path::new(&program), args: &words.collect::<Vec<_>>(), env: &[], cols: 80, rows: 24 };
-        let on_data = Box::new(move |b| drop(data_tx.send(b)));
-        let id = terms.open(spec, on_data, Box::new(move || drop(exit_tx.send(())))).expect("terminal opens");
+        let on_data = Box::new(move |b| data_tx.send(b).unwrap_or_default());
+        let id = terms.open(spec, on_data, Box::new(move || exit_tx.send(()).unwrap_or_default())).expect("terminal opens");
         (id, data, exit)
     }
 

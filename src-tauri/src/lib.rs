@@ -1,6 +1,9 @@
 pub mod config;
+pub mod env;
 pub mod runner;
+pub mod sessions;
 pub mod term;
+pub mod tickets;
 
 pub fn run() {
     tauri::Builder::default()

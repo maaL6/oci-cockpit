@@ -2,6 +2,7 @@ pub mod config;
 pub mod env;
 pub mod runner;
 pub mod sessions;
+pub mod start;
 pub mod term;
 pub mod tickets;
 

@@ -1,0 +1,18 @@
+{
+  "name": "cockpit",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "vendor": "mkdir -p ui/vendor && cp node_modules/@xterm/xterm/lib/xterm.mjs node_modules/@xterm/xterm/css/xterm.css node_modules/@xterm/addon-fit/lib/addon-fit.mjs ui/vendor/",
+    "dev": "tauri dev",
+    "build": "tauri build --bundles app",
+    "test:ui": "node --test tests-ui/"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "playwright-core": "1.66.1"
+  }
+}
